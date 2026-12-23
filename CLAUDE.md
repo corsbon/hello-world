@@ -6,7 +6,7 @@ The project lives in `loe-map/`. Read `loe-map/README.md` first: it covers the m
 
 - `loe-map/index.html` is the whole app, one file.
 - It is published as a private claude.ai artifact titled "Lines of Effort Map": https://claude.ai/artifact/KLisPcvRW6MB2QDR3L6iQX
-  - Declared capabilities: `db` and `user`.
+  - Declared capabilities: `db`, `downloads`, and `user`.
   - Update it in place: read that URL first, then publish `loe-map/index.html` to it.
   - Never publish it as a new artifact. The team's link and their live data belong to this one.
 - The team's live map is stored in the artifact's database, not in this repository. Do not change that data unless the owner asks.

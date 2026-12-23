@@ -252,6 +252,21 @@ input:disabled, select:disabled, textarea:disabled { background: var(--surface-2
 .pill.main { background: var(--ink); color: var(--surface); }
 .pill.cog { border-color: var(--ink); }
 .pill.vuln { border-color: var(--crit); color: var(--crit); }
+/* A way's card folds to its title line (questions 2 and Track), so a long list of ways takes less scrolling. */
+.card-body { display: grid; gap: 10px; min-width: 0; }
+.card-body > * { min-width: 0; }
+.card.is-folded { padding-top: 8px; padding-bottom: 8px; }
+.fold-btn { width: 30px; height: 30px; margin: 0 -4px 0 -6px; display: grid; place-items: center; font-size: 0; }
+.fold-btn svg { transition: transform .15s; }
+.fold-btn[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.card-head.top .fold-btn { margin-top: 0; }
+.fold-title { flex: 1 1 8rem; min-width: 0; display: grid; gap: 1px; padding: 2px 0; border: 0; background: none; color: var(--ink); text-align: left; cursor: pointer; font: inherit; }
+.fold-title .card-title { overflow-wrap: anywhere; }
+.fold-title .card-sub { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.fold-title:hover .card-title { text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 3px; }
+.fold-all { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: -6px; }
+.pill.alert { border-color: var(--crit); color: var(--crit); }
+@media (prefers-reduced-motion: reduce) { .fold-btn svg { transition: none; } }
 .card-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .colors { display: flex; gap: 4px; flex-wrap: wrap; }
 .color-dot { width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; background: var(--surface); padding: 3px; cursor: pointer; }
@@ -1084,7 +1099,7 @@ function loadUi() {
 }
 function saveUi() {
   try {
-    localStorage.setItem(LS_KEY, JSON.stringify({ step: ui.demo ? (ui.savedStep ?? 0) : ui.step, maxReached: ui.maxReached, view: ui.view, tab: ui.tab, focus: ui.focus, collapse: ui.collapse, coachW: ui.coachW || null, coachCollapsed: !!ui.coachCollapsed, mapId: ui.mapId || MAIN_MAP, perMap: ui.perMap || {} }));
+    localStorage.setItem(LS_KEY, JSON.stringify({ step: ui.demo ? (ui.savedStep ?? 0) : ui.step, maxReached: ui.maxReached, view: ui.view, tab: ui.tab, focus: ui.focus, collapse: ui.collapse, coachW: ui.coachW || null, coachCollapsed: !!ui.coachCollapsed, mapId: ui.mapId || MAIN_MAP, perMap: ui.perMap || {}, fold: ui.fold || {} }));
   } catch (e) { /* storage unavailable: per-visit only */ }
 }
 const loaded = () => S.got.size >= 6;
@@ -1641,10 +1656,21 @@ function collapseState(M) {
 const afterRenderQ = [];
 function afterRender(fn) { afterRenderQ.push(fn); }
 // Put the cursor in a box once the coach has redrawn, scrolled into view. Used when the map sends you to a question.
+// A box asked for inside a folded way opens that way first.
+function unfoldFor(el) {
+  const c = el && el.closest('.card.is-folded[data-fold]');
+  if (!c || c === el) return false;
+  const [page, id] = c.dataset.fold.split(':');
+  ui.fold[page] = (ui.fold[page] || []).filter(x => x !== id);
+  saveUi(); force(); render();
+  return true;
+}
+const isFolded = (page, id) => !!(ui.fold && Array.isArray(ui.fold[page]) && ui.fold[page].includes(id));
 function focusLater(id) {
   afterRender(() => {
     const el = $(id);
     if (!el || el.disabled) return;
+    if (unfoldFor(el)) { focusLater(id); return; }
     el.focus({ preventScroll: true });
     el.scrollIntoView({ block: 'center' });
   });
@@ -1682,6 +1708,7 @@ const cmd = {
   // Question 2, scrolled to one way's card, so "See steps" lands on the steps instead of at the top of the page.
   seeSteps(loeId) {
     if (!model().loeById.has(loeId) || !cmd.goto(2)) return false;
+    if (isFolded('ways', loeId)) { ui.fold.ways = ui.fold.ways.filter(x => x !== loeId); saveUi(); }
     revealLater(`way-${loeId}`);
     return true;
   },
@@ -1854,6 +1881,23 @@ const cmd = {
     return true;
   },
   copyData() { openExport(); return true; },
+  // Fold or open one way's card on a coach page ('ways' for question 2, 'track' for Track). Per viewer, remembered in this browser.
+  fold(page, id, on) {
+    if (!['ways', 'track'].includes(page)) return false;
+    const set = new Set(ui.fold[page] || []);
+    const want = on === undefined ? !set.has(id) : !!on;
+    if (want) set.add(id); else set.delete(id);
+    ui.fold[page] = [...set];
+    saveUi(); force(); render();
+    if (!want) afterRender(() => { const c = $(`${page === 'ways' ? 'way' : 'track'}-${id}`); if (c) c.scrollIntoView({ block: 'nearest' }); });
+    return true;
+  },
+  foldAll(page, on) {
+    if (!['ways', 'track'].includes(page)) return false;
+    ui.fold[page] = on ? model().loes.map(l => l.id) : [];
+    saveUi(); force(); render();
+    return true;
+  },
   switchMap(id) {
     const menu = $('map-menu'); if (menu) menu.open = false;
     if (!id || (id !== MAIN_MAP && !MAPS.has(id))) { toast('That map is no longer there.'); return false; }
@@ -2551,20 +2595,45 @@ function buildWays(M) {
   ${full ? '<p class="muted">Eight ways is the limit. If you need more, some of them are probably the same way.</p>'
     : addRow({ id: 'new-way', label: 'Add a way', placeholder: 'Name of the way', cmd: 'addWay', button: 'Add way' })}
   <p class="fine">${M.loes.length} of ${MAX_WAYS} ways. Most projects start with three to five. You can come back and add more at any time.${M.loes.length > 1 ? ' The order of your ways sets their numbers on the map. Move them with the arrows at the foot of each card.' : ''}</p>
+  ${foldAllRow(M, 'ways')}
   <div class="stack">${M.loes.map(l => wayCard(M, l)).join('') || '<p class="muted">No ways yet. Add the first one above.</p>'}</div>
   ${examples('ways')}`;
+}
+const CHEVRON = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 5l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+function foldBtn(page, l, folded) {
+  return `<button type="button" class="icon-btn fold-btn" data-cmd="fold" ${dargs(page, l.id)} aria-expanded="${!folded}" aria-controls="${page}-body-${l.id}" aria-label="${folded ? 'Open' : 'Collapse'} ${esc(l.name)}" title="${folded ? 'Open this way' : 'Collapse this way'}">${CHEVRON}</button>`;
+}
+// What a folded way still shows: its number and name and how its steps stand, with trouble called out. Its action shows on hover.
+function foldSummary(M, l) {
+  const p = l.progress;
+  const late = l.steps.filter(s => s.overdue).length;
+  const sub = p.total ? `${p.total} step${p.total > 1 ? 's' : ''} · ${p.done} done${p.doing ? ` · ${p.doing} in progress` : ''}` : 'No steps yet';
+  const alert = [p.blocked ? `${p.blocked} blocked` : '', late ? `${late} overdue` : ''].filter(Boolean).join(' · ');
+  return { sub, alert, tip: has(l.capability) ? `Someone must ${mid(l.capability)}. Open this way.` : 'Open this way' };
+}
+function foldAllRow(M, page) {
+  if (M.loes.length < 2) return '';
+  const n = M.loes.filter(l => isFolded(page, l.id)).length;
+  return `<div class="fold-all">${n < M.loes.length ? btn('Collapse all ways', 'foldAll', [page, true], 'small ghost') : ''}${n ? btn('Open all ways', 'foldAll', [page, false], 'small ghost') : ''}</div>`;
+}
+function foldedHead(M, l, page) {
+  const f = foldSummary(M, l);
+  return `<div class="card-head">${foldBtn(page, l, true)}<span class="swatch"></span><button type="button" class="fold-title" data-cmd="fold" ${dargs(page, l.id)} title="${esc(f.tip)}"><span class="card-title">${l.num}. ${esc(l.name)}</span><span class="card-sub">${f.sub}</span></button>${f.alert ? `<span class="pill alert">${esc(f.alert)}</span>` : ''}</div>`;
 }
 function wayCard(M, l) {
   const count = [...M.nodes.values()].filter(n => n.loeId === l.id).length;
   const capKey = `loe:${l.id}:capability`;
-  return `<div class="card" id="way-${l.id}" tabindex="-1" ${laneStyle(l)}>
-    <div class="card-head"><span class="swatch"></span><div class="grow">${field({ key: `loe:${l.id}:name`, label: 'Way name', srLabel: true, value: l.name })}</div></div>
+  const folded = isFolded('ways', l.id);
+  return `<div class="card${folded ? ' is-folded' : ''}" id="way-${l.id}" tabindex="-1" data-fold="ways:${l.id}" ${laneStyle(l)}>
+    ${folded ? foldedHead(M, l, 'ways') : `<div class="card-head">${foldBtn('ways', l, false)}<span class="swatch"></span><div class="grow">${field({ key: `loe:${l.id}:name`, label: 'Way name', srLabel: true, value: l.name })}</div></div>`}
+    <div class="card-body" id="ways-body-${l.id}"${folded ? ' hidden' : ''}>
     <div class="field"><label for="${fid(capKey)}">Essential action</label><div class="prefixed"><span class="prefix">Someone must</span><textarea id="${fid(capKey)}" data-bind="${capKey}" rows="1" data-autosize data-oneline autocapitalize="off" placeholder="a verb phrase"${dis()}>${esc(fieldVal(capKey, l.capability))}</textarea></div></div>
     ${has(l.capability) ? `<p class="coach-line"><span class="tag">Coach asks</span>Is “${esc(mid(l.capability))}” an action someone performs? If it names a thing, the thing is probably a need for question 4.</p>` : ''}
     ${stepsBlock(M, l)}
     <div class="card-foot"><div class="colors" role="group" aria-label="Color for ${esc(l.name)}">${Array.from({ length: MAX_WAYS }, (_, i) => `<button type="button" class="color-dot" style="--lc:var(--lane-${i})" data-cmd="updateWay" ${dargs(l.id, { color: i })} aria-label="Color ${i + 1}" aria-pressed="${l.color === i}"${dis()}><span></span></button>`).join('')}</div>
       <div class="ways-foot"><button type="button" class="icon-btn" data-cmd="moveWay" ${dargs(l.id, -1)} aria-label="Move ${esc(l.name)} up"${l.num > 1 && canWrite() ? '' : ' disabled'}>↑</button><button type="button" class="icon-btn" data-cmd="moveWay" ${dargs(l.id, 1)} aria-label="Move ${esc(l.name)} down"${l.num < M.loes.length && canWrite() ? '' : ' disabled'}>↓</button>
       ${btn('Delete way', 'deleteWay', [l.id], 'small ghost', { write: true, confirm: 'del-way-' + l.id, confirmLabel: count ? `Delete, and move ${count} item${count > 1 ? 's' : ''} to Cross-cutting` : 'Confirm delete' })}</div></div>
+    </div>
   </div>`;
 }
 
@@ -2959,6 +3028,7 @@ function buildTrack(M) {
   <h2 class="question">Where does the plan stand?</h2>
   <p class="hint">Update each step as work happens. The map and the review follow. Open a step to see what it entails.</p>
   ${pr.total ? `<p class="recap"><b>${pr.done} of ${pr.total} steps done</b> · ${pr.doing} in progress · ${pr.blocked} blocked${pr.unknown ? ` · ${pr.unknown} unknown` : ''}</p>` : ''}
+  ${foldAllRow(M, 'track')}
   <div class="stack">${M.loes.map(l => trackCard(M, l)).join('') || '<p class="muted">No ways yet. Add them in question 2.</p>'}</div>`;
 }
 function trackCard(M, l) {
@@ -2979,11 +3049,14 @@ function trackCard(M, l) {
     </div>`;
   }).join('');
   const p = l.progress;
-  return `<div class="card" ${laneStyle(l)}>
-    <div class="card-head top"><span class="swatch"></span><div class="grow"><div class="card-title">${l.num}. ${esc(l.name)}</div>${has(l.capability) ? `<div class="card-sub">Someone must ${esc(mid(l.capability))}.</div>` : ''}</div>${p.total ? `<span class="pill">${p.done}/${p.total} done</span>` : ''}</div>
+  const folded = isFolded('track', l.id);
+  return `<div class="card${folded ? ' is-folded' : ''}" id="track-${l.id}" tabindex="-1" data-fold="track:${l.id}" ${laneStyle(l)}>
+    ${folded ? foldedHead(M, l, 'track') : `<div class="card-head top">${foldBtn('track', l, false)}<span class="swatch"></span><div class="grow"><div class="card-title">${l.num}. ${esc(l.name)}</div>${has(l.capability) ? `<div class="card-sub">Someone must ${esc(mid(l.capability))}.</div>` : ''}</div>${p.total ? `<span class="pill">${p.done}/${p.total} done</span>` : ''}</div>`}
+    <div class="card-body" id="track-body-${l.id}"${folded ? ' hidden' : ''}>
     ${field({ key: `loe:${l.id}:now`, label: 'Where this way stands now', value: l.now, multiline: true, rows: 2, placeholder: 'What is true today' })}
     ${field({ key: `loe:${l.id}:endState`, label: 'What done looks like for this way', value: l.endState, multiline: true, rows: 2, placeholder: 'The end state this way reaches' })}
     ${rows ? `<div class="track-list">${rows}</div>` : `<p class="muted">No steps yet.</p><div class="row-actions">${btn('Add steps in question 2', 'goto', [2], 'small ghost')}</div>`}
+    </div>
   </div>`;
 }
 
@@ -4778,6 +4851,8 @@ async function boot() {
   if (!ui.collapse || typeof ui.collapse !== 'object') ui.collapse = { auto: true, all: false, status: {} };
   if (!ui.collapse.status || typeof ui.collapse.status !== 'object') ui.collapse.status = {};
   if (!['coach', 'map'].includes(ui.tab)) ui.tab = 'coach';
+  if (!ui.fold || typeof ui.fold !== 'object') ui.fold = {};
+  for (const k of ['ways', 'track']) ui.fold[k] = Array.isArray(ui.fold[k]) ? ui.fold[k].filter(x => typeof x === 'string').slice(0, 64) : [];
   ui.step = Math.max(0, Math.min(STEPS.length - 1, Number(ui.step) || 0));
   bindEvents();
   initMap();
